@@ -1,0 +1,62 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.source.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: source
+        name: Import standalone source on first run
+        run: |
+          set -eu
+          if test -f prepare_video.py; then
+            rev=1ddf64d2e3635acea9b80e306a61aae2c5c8b3c1
+            upstream="$RUNNER_TEMP/upstream"
+            git init -q "$upstream"
+            git -C "$upstream" fetch --depth=1 https://github.com/yashoncode/meetube.git "$rev"
+            git -C "$upstream" archive --format=zip --prefix=meetube-main/ "$rev" > "$RUNNER_TEMP/base.zip"
+            python3 prepare_video.py "$RUNNER_TEMP/base.zip"
+            git rm prepare_video.py
+            chmod +x gradlew
+            git add -A
+            for module in SharedModules MediaServiceCore; do
+              sha=$(git -C "$upstream" rev-parse "$rev:$module")
+              git update-index --add --cacheinfo "160000,$sha,$module"
+            done
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -qm "Import standalone MeeTube video client and pin dependencies"
+            git push origin HEAD:main
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.revision }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Assemble Android debug APK
+        run: bash gradlew :mobile:assembleStmobileDebug --no-daemon --max-workers=2 --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeeTube-Only-APK
+          path: mobile/build/outputs/apk/**/*.apk
+          if-no-files-found: error
